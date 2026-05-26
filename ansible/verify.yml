@@ -1,0 +1,152 @@
+---
+# ── STEP 1: Check UFW rules ──────────────────────────────
+- name: Step 1 - Test UFW firewall rules
+  hosts: localhost
+  become: true
+
+  tasks:
+    - name: Test NFS port 2049 is BLOCKED from controller to fileserver
+      ansible.builtin.command: nc -zv -w 3 {{ groups['fileserver'][0] }} 2049
+      register: controller_nfs_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: localhost
+
+    - name: Test NFS port 2049 is reachable from clientLegal to fileserver
+      ansible.builtin.command: nc -zv {{ groups['fileserver'][0] }} 2049
+      register: client_legal_nfs_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: "{{ groups['clients'][0] }}"
+
+    - name: Test NFS port 2049 is reachable from clientSales to fileserver
+      ansible.builtin.command: nc -zv {{ groups['fileserver'][0] }} 2049
+      register: client_sales_nfs_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: "{{ groups['clients'][1] }}"
+
+    - name: Test SSH port 22 is reachable from controller to fileserver
+      ansible.builtin.command: nc -zv {{ groups['fileserver'][0] }} 22
+      register: controller_ssh_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: localhost
+
+    - name: Test SSH port 22 is BLOCKED from clientLegal to fileserver
+      ansible.builtin.command: nc -zv -w 3 {{ groups['fileserver'][0] }} 22
+      register: client_legal_ssh_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: "{{ groups['clients'][0] }}"
+
+    - name: Test SSH port 22 is BLOCKED from clientSales to fileserver
+      ansible.builtin.command: nc -zv -w 3 {{ groups['fileserver'][0] }} 22
+      register: client_sales_ssh_test
+      changed_when: false
+      ignore_errors: yes
+      delegate_to: "{{ groups['clients'][1] }}"
+
+    - name: UFW firewall summary
+      ansible.builtin.debug:
+        msg:
+          - "======================================="
+          - "===    UFW FIREWALL TEST SUMMARY    ==="
+          - "======================================="
+          - "FILESERVER:"
+          - "  NFS (2049) from controller  → BLOCKED : {{ 'PASS ✅' if controller_nfs_test.rc != 0 else 'FAIL ❌' }}"         
+          - "  NFS (2049) from clientLegal → ALLOWED : {{ 'PASS ✅' if client_legal_nfs_test.rc == 0 else 'FAIL ❌' }}"
+          - "  NFS (2049) from clientSales → ALLOWED : {{ 'PASS ✅' if client_sales_nfs_test.rc == 0 else 'FAIL ❌' }}"
+          - "  SSH (22)   from controller  → ALLOWED : {{ 'PASS ✅' if controller_ssh_test.rc == 0 else 'FAIL ❌' }}"
+          - "  SSH (22)   from clientLegal → BLOCKED : {{ 'PASS ✅' if client_legal_ssh_test.rc != 0 else 'FAIL ❌' }}"
+          - "  SSH (22)   from clientSales → BLOCKED : {{ 'PASS ✅' if client_sales_ssh_test.rc != 0 else 'FAIL ❌' }}"
+          - "======================================="
+
+# ── STEP 2: Anna creates files from clientLegal ──────────────────────────────
+- name: Step 2 - Anna creates files
+  hosts: clients[0]
+  become: true
+
+  tasks:
+    - name: Anna creates 1MB file in /mnt/Common
+      ansible.builtin.command: sudo -u Anna_Legal dd if=/dev/zero of=/mnt/Common/anna_common.txt bs=1M count=1
+      register: anna_common
+      ignore_errors: yes
+
+    - name: Anna creates 1MB file in /mnt/Legal
+      ansible.builtin.command: sudo -u Anna_Legal dd if=/dev/zero of=/mnt/Legal/anna_legal.txt bs=1M count=1
+      register: anna_legal
+      ignore_errors: yes
+
+    - name: Anna tries to write to /mnt/Sales
+      ansible.builtin.command: sudo -u Anna_Legal dd if=/dev/zero of=/mnt/Sales/anna_sales.txt bs=1M count=1
+      register: anna_sales
+      ignore_errors: yes
+
+# ── STEP 3: Peter creates files from clientSales ──────────────────────────────
+- name: Step 3 - Peter creates files
+  hosts: clients[1]
+  become: true
+
+  tasks:
+    - name: Peter creates 2MB file in /mnt/Common
+      ansible.builtin.command: sudo -u Peter_Sales dd if=/dev/zero of=/mnt/Common/peter_common.txt bs=1M count=2
+      register: peter_common
+      ignore_errors: yes
+
+    - name: Peter creates 2MB file in /mnt/Sales
+      ansible.builtin.command: sudo -u Peter_Sales dd if=/dev/zero of=/mnt/Sales/peter_sales.txt bs=1M count=2
+      register: peter_sales
+      ignore_errors: yes
+
+    - name: Peter tries to write to /mnt/Legal
+      ansible.builtin.command: sudo -u Peter_Sales dd if=/dev/zero of=/mnt/Legal/peter_legal.txt bs=1M count=3
+      register: peter_legal
+      ignore_errors: yes
+
+# ── STEP 4: Get quota report, print summary and cleanup ────────────────────────────────
+- name: Step 4 - Get quota report, print summary and cleanup
+  hosts: fileserver
+  become: true
+
+  tasks:
+    - name: Sync quota usage
+      ansible.builtin.command: quotacheck -avugm
+      changed_when: false
+
+    - name: Get group quota report
+      ansible.builtin.command: repquota -avgs
+      register: group_quota
+      changed_when: false
+
+    - name: Print group quota report
+      ansible.builtin.debug:
+        msg: "{{ group_quota.stdout_lines }}"
+
+    - name: Print final summary
+      ansible.builtin.debug:
+        msg:
+          - "======================================="
+          - "===    VERIFICATION SUMMARY         ==="
+          - "======================================="
+          - "ANNA_LEGAL (from clientLegal):"
+          - "  /mnt/Common → CAN write    : {{ 'PASS ✅' if hostvars[groups['clients'][0]]['anna_common']['rc'] == 0 else 'FAIL ❌' }}"
+          - "  /mnt/Legal  → CAN write    : {{ 'PASS ✅' if hostvars[groups['clients'][0]]['anna_legal']['rc'] == 0 else 'FAIL ❌' }}"
+          - "  /mnt/Sales  → ACCESS DENIED: {{ 'PASS ✅' if hostvars[groups['clients'][0]]['anna_sales']['rc'] != 0 else 'FAIL ❌' }}"
+          - "---------------------------------------"
+          - "PETER_SALES (from clientSales):"
+          - "  /mnt/Common → CAN write    : {{ 'PASS ✅' if hostvars[groups['clients'][1]]['peter_common']['rc'] == 0 else 'FAIL ❌' }}"
+          - "  /mnt/Sales  → CAN write    : {{ 'PASS ✅' if hostvars[groups['clients'][1]]['peter_sales']['rc'] == 0 else 'FAIL ❌' }}"
+          - "  /mnt/Legal  → ACCESS DENIED: {{ 'PASS ✅' if hostvars[groups['clients'][1]]['peter_legal']['rc'] != 0 else 'FAIL ❌' }}"
+          - "======================================="
+          - "===    Verification complete!       ==="
+          - "======================================="
+    - name: Cleanup test files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /shares/Common/anna_common.txt
+        - /shares/Legal/anna_legal.txt
+        - /shares/Common/peter_common.txt
+        - /shares/Sales/peter_sales.txt
